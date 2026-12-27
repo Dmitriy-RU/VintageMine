@@ -432,3 +432,96 @@ The source comment links this conservative policy to an unfinished-slice issue i
 3. **Architecture options for VintageMine**
    - Consolidate the requirements for regional/landform generation only after the remaining implementation review.
    - Keep the current decision open: reuse Valleys, adapt parts of it, or build a new terrain model over Luanti's infrastructure.
+
+
+## 18. Subsurface and post-terrain pipeline (fifth review stage)
+
+### 18.1 Shared cave algorithms
+
+Both generators inherit the same `MapgenBasic` cave operations:
+- noise-intersection tunnels use the same `CavesNoiseIntersection` implementation and the generator's `np_cave1`, `np_cave2`, and `cave_width`;
+- caverns use the same `CavernsNoise` implementation with generator-specific cavern noise and parameters;
+- random-walk caves use the same `CavesRandomWalk` implementation and the generator's cave-count/depth/flooding settings.
+
+The default `np_cave1` and `np_cave2` values are identical between V7 and Valleys. The common cave width and random-walk defaults are also identical.
+
+### 18.2 Cavern differences
+
+| Parameter | V7 | Valleys |
+|---|---:|---:|
+| Cavern noise scale | 384 × 128 × 384 | 768 × 256 × 768 |
+| Octaves | 5 | 6 |
+| Cavern limit | -256 | -256 |
+| Cavern taper | 256 | 192 |
+| Cavern threshold | 0.7 | 0.6 |
+| Cavern enable switch | Dedicated `caverns` mapgen flag | No dedicated Valleys flag |
+
+V7's default `caverns` flag is enabled, but can be disabled independently while retaining the other cave stages. Valleys invokes cavern generation whenever the shared `MG_CAVES` flag is enabled; it has no separate cavern toggle.
+
+The cavern fields are therefore tuned differently, but the algorithm and infrastructure are shared. This is a parameter/model choice rather than a wholly separate underground architecture.
+
+### 18.3 Cave ordering and large-cave suppression
+
+Both mapgens:
+1. Generate noise-intersection tunnels.
+2. Generate caverns.
+3. Generate random-walk caves.
+
+Both suppress large random-walk caves in a chunk where a cavern was detected, to avoid excessive liquid and floating overgenerated liquid. This is the same shared strategy.
+
+### 18.4 Dungeon defaults differ
+
+Both use the shared `MapgenBasic::generateDungeons()` implementation, but the default vertical range differs:
+- V7: `dungeon_ymin = -31000`, `dungeon_ymax = 31000`;
+- Valleys: `dungeon_ymin = -31000`, `dungeon_ymax = 63`.
+
+This is a material default behavior difference. It should not be attributed to the terrain architecture: it is a generator parameter choice that affects where the shared dungeon system is allowed to run.
+
+### 18.5 Ores and decorations
+
+Both generators invoke the same registered ore and decoration managers over the same requested node bounds, using the chunk seed. The manager instances are cloned per emerge worker.
+
+The actual distribution is defined by registered ore/decor definitions and their placement algorithms, not by a distinct V7 or Valleys implementation. Differences in the generated result may still arise indirectly from the different terrain, biome map, and node availability.
+
+### 18.6 Shared versus generator-specific responsibilities
+
+| Stage | Implementation |
+|---|---|
+| Terrain shape | Generator-specific |
+| Heightmap update | Shared `Mapgen` infrastructure |
+| Biome surface/filler/riverbed placement | Shared `MapgenBasic` |
+| Noise-intersection caves | Shared `MapgenBasic` / cave implementation |
+| Caverns | Shared algorithm, generator-specific parameters and enable policy |
+| Random-walk caves | Shared `MapgenBasic` |
+| Ores | Shared manager |
+| Dungeons | Shared algorithm, generator-specific vertical defaults |
+| Decorations | Shared manager |
+| Liquid update and lighting | Shared `Mapgen` infrastructure |
+
+## 19. Updated findings after stage 5
+
+### Supported conclusions
+
+- The underground pipeline is substantially shared; V7 and Valleys do not represent two fundamentally different cave architectures.
+- Their default cave tunnel and random-walk settings are mostly identical.
+- Cavern behavior differs through noise scale, octave count, taper, threshold, and enable policy.
+- Valleys lacks an independent cavern toggle; V7 can disable caverns separately from other caves.
+- Dungeon vertical range differs significantly by default, despite using the same implementation.
+- Ore/decor placement, biome surface application, liquids, and lighting are shared infrastructure.
+
+### Decision log addition
+
+- **D-011 — Prefer reusable subsystem implementations:** VintageMine should keep cave algorithms, ore/decor placement, and surface-material application separate from the terrain model. Terrain generators should provide the required geometry/biome context rather than duplicate these systems.
+- **D-012 — Separate algorithm from defaults:** Differences in cavern and dungeon behavior should be recorded as parameter/policy differences unless the underlying implementation actually differs.
+
+## 20. Next investigation plan (updated)
+
+1. **Performance and cost model**
+   - Compare noise-field allocations, 2D/3D sample volumes, and per-node/per-column work.
+   - Identify expensive work that is unconditional or repeated.
+2. **Remaining extension points**
+   - Review mapgen registration/parameter ownership and how a new generator can reuse shared subsystems.
+   - Identify the minimal coupling points that would need refactoring for a VintageMine-specific generator.
+3. **Architecture synthesis**
+   - Convert findings into requirements and explicit non-goals for VintageMine's future world-generation architecture.
+   - Do not select or implement a new generator until the comparison is complete.
