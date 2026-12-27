@@ -381,3 +381,54 @@ This is not a V7-versus-Valleys difference: both rely on the shared biome infras
 4. **Architecture options for VintageMine**
    - Only after the above, define requirements for a possible regional/landform model.
    - Keep the current decision open: reuse Valleys, adapt parts of it, or build a new terrain model over Luanti's infrastructure.
+
+
+## 16. Emerge-worker ownership and biome concurrency (fourth review stage)
+
+The previous section identified the non-thread-safe warning on `BiomeGen` and left worker ownership open. The emerge implementation resolves this point.
+
+### 16.1 One mapgen instance per emerge worker
+
+`EmergeManager::initMapgens()` creates one `Mapgen` instance for every emerge thread. Each mapgen receives its own `EmergeParams`.
+
+The `EmergeParams` constructor clones:
+- the biome manager;
+- the ore manager;
+- the decoration manager;
+- the schematic manager;
+- the biome generator, bound to that cloned biome manager.
+
+The worker selects `m_mapgens[id]` and uses that mapgen instance for its `makeChunk()` calls. Therefore, the mutable `BiomeGenOriginal` buffers are not shared between mapgen workers in this architecture.
+
+Valleys' direct mutation of `heatmap` and `humidmap` is consequently worker-local in the current emerge setup. The direct dependency remains an extensibility and abstraction problem, but the inspected ownership model does not indicate a cross-worker data race from this mutation.
+
+### 16.2 Default threading policy
+
+The current emerge code enables automatic multithreading by default only for `MAPGEN_SINGLENODE`. Other mapgens, including V7 and Valleys, default to one emerge thread unless `num_emerge_threads` is explicitly set.
+
+If multiple threads are explicitly configured, each receives its own mapgen and cloned `EmergeParams` state as described above.
+
+The source comment links this conservative policy to an unfinished-slice issue in map generation. It is a shared infrastructure limitation, not a difference between V7 and Valleys.
+
+### 16.3 Updated concurrency conclusion
+
+- The shared biome generator class is documented as not thread-safe because it contains mutable intermediate state.
+- The current worker architecture isolates that state by cloning one biome generator per mapgen worker.
+- Valleys mutates its worker-local biome arrays; this is not evidence of a race in the current ownership model.
+- The remaining architectural concern is coupling: Valleys assumes the concrete `BiomeGenOriginal` representation rather than using a general terrain-to-climate interface.
+
+### Decision log addition
+
+- **D-010 — Keep mutable generation state worker-local:** A VintageMine generator should own its scratch buffers per worker/job or use immutable shared inputs. Do not share mutable climate/biome work buffers between concurrent chunk jobs.
+
+## 17. Next investigation plan (updated)
+
+1. **Subsurface and feature pipeline**
+   - Compare cave/cavern parameter defaults and invocation details.
+   - Trace ore, dungeon, and decoration placement to distinguish shared behavior from generator-specific behavior.
+2. **Performance implications**
+   - Compare field allocations and sample counts at representative chunk sizes.
+   - Identify avoidable work, especially per-node/per-column loops and repeated noise evaluation.
+3. **Architecture options for VintageMine**
+   - Consolidate the requirements for regional/landform generation only after the remaining implementation review.
+   - Keep the current decision open: reuse Valleys, adapt parts of it, or build a new terrain model over Luanti's infrastructure.
