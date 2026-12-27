@@ -187,3 +187,110 @@ VintageMine repository, `master`:
 - `src/mapgen/mg_biome.cpp`
 
 The review is based on the source currently present in VintageMine. Upstream documentation may help explain intended behavior, but source code is the primary evidence for implementation claims.
+
+
+## 10. Parameter scales and climate/biome model (second review stage)
+
+### 10.1 Default terrain-noise scales
+
+The defaults are defined in the parameter constructors, not in `defaultsettings.cpp`. The values below are source defaults; world settings can override them.
+
+| Generator / field | Default spatial scale (X,Y,Z) | Octaves | Role |
+|---|---:|---:|---|
+| V7 `terrain_base` | 600,600,600 | 5 | Base height candidate |
+| V7 `terrain_alt` | 600,600,600 | 5 | Alternate height candidate |
+| V7 `terrain_persist` | 2000,2000,2000 | 3 | Modulates persistence of both height candidates |
+| V7 `height_select` | 500,500,500 | 6 | Selects/blends height candidates |
+| V7 `mount_height` | 1000,1000,1000 | 3 | Large-scale mountain height |
+| V7 `mountain` | 250,350,250 | 5 | 3D mountain body |
+| V7 `ridge_uwater` | 1000,1000,1000 | 5 | Large-scale river/ridge placement |
+| V7 `ridge` | 100,100,100 | 4 | 3D river-channel shape |
+| Valleys `terrain_height` | 1024,1024,1024 | 6 | Base elevation / river-bank level |
+| Valleys `valley_depth` | 512,512,512 | 1 | Valley depth |
+| Valleys `valley_profile` | 512,512,512 | 1 | Valley cross-section profile |
+| Valleys `rivers` | 256,256,256 | 5 | River corridor field |
+| Valleys `inter_valley_slope` | 128,128,128 | 1 | Slope amplitude between valleys |
+| Valleys `inter_valley_fill` | 256,512,256 | 6 | 3D terrain fill / local variation |
+
+These values should not be read as a direct quality ranking. The fields have different mathematical roles and amplitudes. A 256-node river-field scale in Valleys is not equivalent to a 1000-node V7 underwater-ridge scale: the thresholding and subsequent geometry differ.
+
+The defaults nevertheless expose a useful distinction:
+- V7 spreads terrain formation across a base-height selector and separate mountain/ridge feature fields, with several broad and medium scales.
+- Valleys assigns explicit scales to the river corridors, valley depth/profile, inter-valley slope, and 3D fill. This makes its conceptual controls easier to map to recognizable terrain properties.
+
+### 10.2 Climate noise is a separate, coarse field
+
+`BiomeGenOriginal` uses four 2D noise fields:
+- heat: scale 1000 × 1000, 3 octaves;
+- humidity: scale 1000 × 1000, 3 octaves;
+- heat blend: scale 8 × 8, 2 octaves;
+- humidity blend: scale 8 × 8, 2 octaves.
+
+The blend fields are added to the main heat/humidity fields. The resulting heat and humidity values are used to choose the closest registered biome in climate space, subject to that biome's vertical limits and optional vertical blend.
+
+This means the stock biome system already has:
+- broad climate variation;
+- small-scale climate perturbation;
+- biome-specific altitude ranges.
+
+It does not, by itself, derive climate from a coherent atmospheric or hydrological simulation.
+
+### 10.3 What Valleys adds
+
+Valleys applies optional terrain-derived adjustments to the same heat/humidity arrays before biome selection:
+- altitude chill lowers heat with elevation;
+- altitude dry lowers humidity with elevation;
+- humid rivers adjust humidity near river corridors;
+- variable river depth uses heat and humidity.
+
+The default feature flags enable altitude chill, humid rivers, variable river depth, and altitude dry. The altitude adjustment scale defaults to 90 nodes.
+
+This is a genuine integration of terrain and climate, but it is implemented as mapgen-specific mutation of the biome generator's intermediate arrays. It is not a general climate API shared by all mapgens.
+
+### 10.4 V7 comparison
+
+V7 calculates its terrain before calling `calcBiomeNoise()` and `generateBiomes()`. Its terrain pass does not make equivalent altitude/river adjustments to heat and humidity.
+
+This is a limitation of V7's current integration, but not proof that its terrain algorithm is intrinsically incapable of supporting terrain-aware climate. The missing capability is primarily an integration/API issue: the current V7 pipeline does not feed terrain-derived climate modifiers into biome calculation.
+
+### 10.5 Biome architecture implications
+
+The biome implementation itself is not a rich ecological model:
+- climate is represented by two scalar fields (heat and humidity);
+- biome selection finds the closest registered biome in that two-dimensional climate space;
+- vertical limits and vertical blending are additional constraints;
+- surface materials and decoration are applied later by the mapgen pipeline.
+
+Valleys improves selected terrain/climate interactions, but its direct dependency on `BiomeGenOriginal` is a poor pattern to reproduce. A more extensible design would expose explicit terrain/climate inputs or modifiers through an interface, rather than allowing a mapgen to cast to a concrete biome implementation and mutate its internal buffers.
+
+## 11. Updated findings
+
+### Supported conclusions after stage 2
+
+- Default noise scales reveal deliberate differences in model structure, but cannot be compared as if fields with different roles were interchangeable.
+- Valleys exposes terrain concepts (river corridors, valley depth/profile, inter-valley slope) more directly in its parameter model.
+- V7 uses a base-height selector plus separate terrain-feature fields. Its model is more compositional, but the semantic relationships between fields are less explicit.
+- The stock biome model uses broad heat/humidity fields plus fine-scale blend noise and vertical biome limits.
+- Valleys adds altitude- and river-aware climate adjustments, but does so through a concrete dependency on `BiomeGenOriginal`.
+- V7 lacks those particular terrain-to-climate adjustments in its current pipeline; this should be treated as an integration gap, not as a fundamental mathematical limitation of V7.
+
+### Decision log additions
+
+- **D-004 — Do not compare noise scales without their roles:** Frequency/scale values only make sense in the context of each field's formula and amplitude.
+- **D-005 — Keep climate coupling abstract:** VintageMine should not copy Valleys' direct cast and mutation of a concrete biome generator. If terrain-aware climate is required, define a stable data flow/interface for terrain-derived modifiers.
+- **D-006 — Separate climate from biome classification:** Heat/humidity are climate inputs; selecting a biome from them and applying vertical constraints is a separate operation. Preserve this distinction in future design.
+
+## 12. Next investigation plan (updated)
+
+1. **Chunk determinism and boundaries**
+   - Trace seed derivation, overgeneration, noise-map bounds, heightmap use, and cross-chunk consistency.
+   - Check whether either terrain model relies on data outside the generated chunk and how this is made deterministic.
+2. **Subsurface generation**
+   - Compare cave/cavern invocation and parameters, then trace ore and decoration placement.
+   - Separate shared infrastructure from generator-specific behavior.
+3. **Extension and performance implications**
+   - Identify allocations, noise-map evaluations, per-node/per-column work, and feature-flag costs.
+   - Establish which parts can be reused without inheriting concrete implementation coupling.
+4. **Architecture options for VintageMine**
+   - Only after the above, define requirements for a possible regional/landform model.
+   - Keep the current decision open: reuse Valleys, adapt parts of it, or build a new terrain model over Luanti's infrastructure.
