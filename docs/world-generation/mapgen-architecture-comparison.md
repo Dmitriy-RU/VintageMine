@@ -711,3 +711,59 @@ Still open:
 - a final VintageMine generation architecture and implementation plan.
 
 The current document is a research baseline. It should be revised when new evidence appears rather than treated as a frozen specification.
+
+
+## 28. Existing test coverage and limits of source-level guarantees
+
+### 28.1 What the current unit tests cover
+
+The current native test suite contains two relevant modules:
+
+- `TestNoise` checks fixed 2D/3D noise values, point sampling, bulk sampling, and invalid noise parameters.
+- `TestMapgen` checks biome vertical transitions and mapgen world-edge calculations.
+
+These tests protect important primitives, but they do not instantiate V7 or Valleys and compare generated terrain across overlapping chunk regions. They also do not generate the same set of chunks in different orders and compare the resulting map data.
+
+Therefore, the current tests verify deterministic noise samples, not end-to-end mapgen seam or generation-order invariance.
+
+### 28.2 What the implementation establishes
+
+The source supports the following narrower guarantees:
+
+- Terrain noise is sampled using absolute world coordinates and fixed mapgen parameters. The same field value is therefore independent of which chunk samples that coordinate.
+- Both generators derive `blockseed` from `full_node_min` and the map seed. For a fixed chunk footprint, the chunk-specific random seed is stable and does not depend on the order in which chunks are requested.
+- The footprint is part of the seed input. Changing mapgen chunk dimensions or grouping can change the seed used by chunk-local random operations such as ore/decor placement and cave/dungeon generation. This is a distinction between order independence for a fixed partition and invariance under changing the partition.
+- Liquid updates and lighting operate on the extended voxel area. Their final results can depend on the availability and state of neighboring map data; source inspection alone does not establish order-independent results for these stages.
+
+No concrete V7-versus-Valleys seam defect was found in the reviewed terrain formulas. No end-to-end seam-free guarantee has been demonstrated either.
+
+### 28.3 Appropriate empirical test, when needed
+
+A useful integration test should use the actual mapgen pipeline rather than duplicate its formulas:
+
+1. Create two isolated in-memory worlds with identical map seed, mapgen parameters, content definitions, and mapgen chunk size.
+2. Generate the same fixed set of adjacent mapgen chunks in different orders in the two worlds.
+3. Compare the resulting node content and param2 values over the same world-coordinate region, including chunk boundaries and the generated halo where it is meaningful.
+4. Repeat with caves, ores, decorations, liquids, and lighting enabled, then disable individual stages to localize any difference.
+5. Keep a separate test for a changed chunk size. Differences there are not automatically defects because chunk-local random placement is intentionally seeded from the chunk footprint.
+
+The existing unit-test setup does not currently provide this end-to-end harness. Building it would require controlled map storage, content/manager setup, and reliable isolation of generation stages. It is not justified as a small source-review test and should be added only if chunk-order invariance becomes a project-level acceptance requirement or an observed defect appears.
+
+### 28.4 Benchmark decision
+
+A controlled V7-versus-Valleys runtime benchmark is also deferred. The source-level work model identifies likely cost centers, but VintageMine has not yet selected a terrain architecture, established its intended world scale, or defined representative content and generation workloads. A benchmark against arbitrary settings would produce numbers without resolving a current design decision.
+
+When those constraints are known, benchmark the same fixed world regions and content under the same build and machine, recording terrain, caves, ores/decorations, liquids, and lighting separately. Until then, the static cost model is sufficient to guide architecture and avoid premature optimization.
+
+### 28.5 Updated conclusions
+
+- The current Luanti tests do not provide end-to-end chunk seam or generation-order coverage for V7/Valleys.
+- Coordinate-based terrain noise and footprint-derived chunk seeds support reproducibility for a fixed chunk partition.
+- Changing chunk partitioning is a separate compatibility question because chunk-local random generation is seeded from the chunk footprint.
+- No runtime performance winner has been established.
+- Neither an extensive integration harness nor a benchmark is required to complete this source-level architecture comparison. Both should be driven by VintageMine requirements or a reproducible defect, not added speculatively.
+
+### Decision log additions
+
+- **D-017 — Distinguish order independence from partition invariance:** Reproducibility for a fixed chunk layout does not imply identical random content after changing chunk dimensions or grouping.
+- **D-018 — Defer expensive validation infrastructure until required:** Add end-to-end chunk-order tests and runtime benchmarks when VintageMine defines the corresponding acceptance criteria or when an observed issue makes them necessary.
