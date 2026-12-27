@@ -525,3 +525,81 @@ The actual distribution is defined by registered ore/decor definitions and their
 3. **Architecture synthesis**
    - Convert findings into requirements and explicit non-goals for VintageMine's future world-generation architecture.
    - Do not select or implement a new generator until the comparison is complete.
+
+
+## 21. Static performance and work model (sixth review stage)
+
+This section estimates algorithmic work from the source. It is not a benchmark and does not establish wall-clock performance.
+
+### 21.1 Noise-map work
+
+For a fixed chunk size, `Noise::noiseMap2D/3D()` fills an output array and performs interpolation for every output sample on every octave. A first-order estimate is therefore:
+
+- 2D field cost is proportional to `chunk_X × chunk_Z × octave_count`;
+- 3D field cost is proportional to `chunk_X × (chunk_Y + overgeneration) × chunk_Z × octave_count`.
+
+3D fields are materially more expensive because their output volume includes the vertical dimension.
+
+### 21.2 Terrain-field octave inventory
+
+With default feature flags and in a chunk where V7 river generation is active:
+
+| Work category | V7 | Valleys |
+|---|---:|---:|
+| Core 2D terrain fields | 4 fields / 19 octaves | 5 fields / 14 octaves |
+| Additional 2D terrain fields | mountain height + river placement / 8 octaves | included above |
+| 3D terrain fields | mountain + river / 9 octaves | inter-valley fill / 6 octaves |
+| Total terrain 2D octave passes | about 27 | 14 |
+| Total terrain 3D octave passes | about 9 | 6 |
+
+V7's river fields are conditional: the 2D underwater-ridge and 3D ridge fields are calculated only for chunks near the water level and when floatlands are not being generated. Mountain fields are conditional on the mountains flag. Valleys calculates all five 2D fields and its 3D fill field on every terrain-generation call.
+
+The table excludes common biome climate fields, filler-depth noise, caves, ores, decorations, liquids, and lighting.
+
+### 21.3 Interpretation
+
+- V7 performs more terrain-noise octave passes in the default configuration, particularly in 3D when both mountains and rivers are active.
+- Valleys has fewer noise passes, but performs more involved per-column calculations: exponential valley profile evaluation, river-bed shaping, and optional climate adjustments.
+- Both generators perform a vertical voxel loop to write terrain nodes.
+- Valleys' 3D fill field is always generated; V7's 3D feature fields depend on enabled features and vertical chunk location.
+- The raw octave inventory is a useful profiling hypothesis, not a reliable speed ranking. Cache behavior, noise spread, chunk dimensions, branch behavior, and post-processing can change the result.
+
+### 21.4 Allocation and reuse
+
+Each mapgen constructs and retains its `Noise` objects and result buffers. The terrain methods refill those buffers for each chunk rather than creating a new `Noise` object per sample. Both generators follow this pattern.
+
+The worker-local `Mapgen` and `EmergeParams` ownership means each worker has its own noise and biome scratch state. Increasing emerge thread count therefore increases the number of such working sets.
+
+### 21.5 Profiling required
+
+A meaningful comparison should use:
+- the same build configuration and machine;
+- the same map seed and chunk dimensions;
+- the same biome/ore/decoration content;
+- equal generated chunk regions, including surface, high-altitude, and underground chunks;
+- warm-up runs and repeated measurements;
+- separate timings for terrain noise, voxel fill, caves, ores/decorations, liquid updates, and lighting.
+
+A single total generation time would hide whether a difference comes from the terrain algorithm or shared post-processing.
+
+## 22. Updated findings after stage 6
+
+### Supported conclusions
+
+- V7 has a larger default terrain-noise octave inventory than Valleys when its default mountain/ridge features are active.
+- V7's 3D feature-field work is conditional; Valleys always evaluates its 3D fill field.
+- Valleys reduces noise-field count but has more complex per-column valley and river calculations.
+- Static source inspection cannot establish which generator is faster in practice.
+
+### Decision log addition
+
+- **D-013 — Benchmark by pipeline stage:** Do not infer performance from source complexity or noise-field count alone. Measure terrain, subsurface, decoration, liquid, and lighting costs separately.
+
+## 23. Next investigation plan (updated)
+
+1. **Extension points and ownership**
+   - Review mapgen registration, parameter construction, biome selection, and Lua-facing hooks.
+   - Identify the minimal coupling points that would need refactoring for a VintageMine-specific generator.
+2. **Architecture synthesis**
+   - Consolidate evidence into requirements and non-goals for a future VintageMine world-generation architecture.
+   - Decide whether an actual performance benchmark is warranted after the intended gameplay and world scale are clearer.
