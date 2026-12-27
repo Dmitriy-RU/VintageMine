@@ -294,3 +294,90 @@ Valleys improves selected terrain/climate interactions, but its direct dependenc
 4. **Architecture options for VintageMine**
    - Only after the above, define requirements for a possible regional/landform model.
    - Keep the current decision open: reuse Valleys, adapt parts of it, or build a new terrain model over Luanti's infrastructure.
+
+
+## 13. Chunk determinism and boundary behavior (third review stage)
+
+### 13.1 Coordinate-based noise sampling
+
+Both V7 and Valleys pass absolute world-space node coordinates (`node_min.X/Y/Z`) into `Noise::noiseMap2D/3D`. The noise implementation:
+- divides the supplied world coordinate by the configured spread;
+- derives the integer lattice origin with `floor()`;
+- evaluates lattice noise using the world lattice coordinates and a fixed seed;
+- interpolates values for each requested sample.
+
+The generated value at a world coordinate therefore does not depend on which chunk requested it. Adjacent chunks sample the same underlying continuous noise field, provided they use the same world seed and noise parameters.
+
+This is a strong foundation for chunk-order-independent terrain generation. It is not, by itself, proof that every later operation is seam-free.
+
+### 13.2 Seed model
+
+The base map seed is truncated to a signed 32-bit value in `Mapgen::Mapgen()` for compatibility with existing worlds. Both mapgens use this seed for terrain noise.
+
+A separate chunk-specific seed is calculated using `getBlockSeed2()` from `full_node_min` and the map seed. It is used by chunk-level randomized operations such as ore/decor placement and cave/dungeon routines.
+
+The seed model is deterministic, but the 32-bit truncation is an inherited compatibility constraint. VintageMine should not silently change it if existing-world compatibility is ever required.
+
+### 13.3 Chunk bounds and overgeneration
+
+Both mapgens use the same bounds setup in `makeChunk()`:
+- `node_min/node_max` define the requested generation bounds;
+- `full_node_min/full_node_max` extend the working region by one MapBlock around the requested area;
+- 3D terrain noise buffers are allocated with vertical overgeneration (one node above and below in the relevant terrain fields);
+- liquids and lighting use the larger working bounds.
+
+V7 and Valleys both calculate terrain over the same requested node bounds and use the same general overgeneration scheme. No mapgen-specific difference in horizontal terrain boundary handling was found in the reviewed paths.
+
+### 13.4 Important distinction: deterministic noise versus deterministic post-processing
+
+The terrain noise itself is coordinate-based and reproducible. Other stages are separate algorithms:
+- ores and decorations use chunk-specific seeds and manager placement rules;
+- random-walk caves and dungeons use pseudorandom generators;
+- liquid updates and lighting operate on the extended voxel area;
+- biome generation uses per-chunk intermediate arrays.
+
+These stages need separate tests for order independence and seam behavior. The source review alone does not establish that all post-processing is invariant to chunk request order or to different emerge-region sizes.
+
+### 13.5 Biome generator concurrency warning
+
+`BiomeGen` is explicitly documented in `mg_biome.h` as not thread-safe. It owns mutable per-chunk intermediate state (`m_pmin`, heat/humidity noise results, and biome map buffers).
+
+This is not a V7-versus-Valleys difference: both rely on the shared biome infrastructure. Valleys adds another concern by directly mutating the concrete `BiomeGenOriginal` heat/humidity buffers. The actual safety model depends on how emerge workers own/clone biome-generator instances; this must be traced before making any concurrency claim.
+
+## 14. Updated findings after stage 3
+
+### Supported conclusions
+
+- V7 and Valleys share the same coordinate-based noise implementation and chunk-bound setup.
+- Their core terrain noise fields are sampled from absolute world coordinates, supporting deterministic values across chunk boundaries.
+- Both use the same map-seed truncation and chunk-seed helper inherited from the common mapgen infrastructure.
+- No fundamental chunk-boundary disadvantage of one terrain algorithm over the other has been established.
+- The explicit non-thread-safe warning belongs to the shared biome generator; Valleys' concrete access to its mutable arrays makes the coupling more visible, but does not by itself prove a race in the current worker architecture.
+
+### Still requiring validation
+
+- Emerge-worker ownership and cloning of biome-generator instances.
+- Whether ore/deco/cave/dungeon operations are fully independent of generation-region grouping and order.
+- Seam behavior of biome surfaces, caves, liquids, and lighting under adjacent chunks generated in different orders.
+- Performance cost of each mapgen at equal chunk size and comparable world settings.
+
+### Decision log additions
+
+- **D-007 — Preserve absolute-coordinate procedural fields:** Any VintageMine terrain field should be a pure function of world coordinates, world seed, and immutable parameters. Chunk generation must not depend on visitation order.
+- **D-008 — Treat post-processing separately:** Deterministic noise does not guarantee deterministic caves, decorations, liquids, lighting, or biome state. Each stage needs its own boundary/order tests.
+- **D-009 — Do not infer thread safety from deterministic noise:** Mutable biome buffers and worker ownership require a separate concurrency review.
+
+## 15. Next investigation plan (updated)
+
+1. **Worker ownership and concurrency**
+   - Trace emerge-thread/mapgen/biome-generator construction and cloning.
+   - Establish which state is per worker, per mapgen, or shared.
+2. **Subsurface generation**
+   - Compare cave/cavern invocation and parameters, then trace ore and decoration placement.
+   - Separate shared infrastructure from generator-specific behavior.
+3. **Performance implications**
+   - Count noise fields, sample volumes, per-column/per-node work, allocations, and feature-flag costs.
+   - Compare representative workloads rather than field count alone.
+4. **Architecture options for VintageMine**
+   - Only after the above, define requirements for a possible regional/landform model.
+   - Keep the current decision open: reuse Valleys, adapt parts of it, or build a new terrain model over Luanti's infrastructure.
