@@ -767,3 +767,133 @@ When those constraints are known, benchmark the same fixed world regions and con
 
 - **D-017 — Distinguish order independence from partition invariance:** Reproducibility for a fixed chunk layout does not imply identical random content after changing chunk dimensions or grouping.
 - **D-018 — Defer expensive validation infrastructure until required:** Add end-to-end chunk-order tests and runtime benchmarks when VintageMine defines the corresponding acceptance criteria or when an observed issue makes them necessary.
+
+
+## 29. Vintage Story Landforms as an architectural reference
+
+This section is based on the public Vintage Story world-generation and modding documentation, not a source-code audit of the proprietary implementation. It describes documented concepts and should not be read as a claim that VintageMine should reproduce the complete system.
+
+### 29.1 Generation is organized around multiple spatial fields
+
+The documented pipeline begins by generating several distinct maps, including climate, vegetation-related fields, beach, geological province, and landform. Later stages consume these maps for different purposes.
+
+The terrain-generation overview separates:
+1. noise/property maps;
+2. landform selection and terrain shape;
+3. rock strata;
+4. caves;
+5. surface block layers;
+6. deposits;
+7. structures;
+8. ponds;
+9. vegetation and patches;
+10. finalization, lighting, and other finishing work.
+
+This is a more explicit separation of geographic shape, geology, climate, and surface content than the V7/Valleys terrain implementations reviewed above. It is not evidence that every subsystem is physically simulated; the documented maps are procedural inputs to later passes.
+
+### 29.2 Landforms are data-defined terrain profiles
+
+The documented landform definitions are asset data. A landform variant includes:
+- octave amplitudes controlling roughness at different scales;
+- octave thresholds that suppress or restrict selected contributions;
+- vertical key positions;
+- vertical density thresholds.
+
+The vertical profile controls how the solid/air threshold changes with elevation, allowing the same landform type to have configurable cliffs, broad slopes, flat coastal bands, or high-altitude tapering. Landform variants can optionally use climate information.
+
+This is an important architectural idea: a landform is not merely a named noise preset. It is a reusable terrain-shaping profile selected from a spatial field and evaluated with configurable multi-scale detail and a vertical density profile.
+
+### 29.3 Geography and geology are distinct
+
+The documented pipeline uses a landform map for terrain shape and a separate geological-province map for rock strata. Rock layers are organized into sedimentary, metamorphic, and igneous groups, with special geological placement rules for some materials.
+
+This separation is relevant to VintageMine: terrain elevation and shape should not determine the geological identity of the entire column by accident. A region can have a landform identity and a separate geological identity, with explicit interactions between them.
+
+### 29.4 Region and chunk stages have explicit dependencies
+
+The WorldGen Concept documentation describes region, map-chunk, and chunk-column data as distinct spatial levels. Generation is divided into passes; the Terrain pass does not require neighboring chunks, while later feature and vegetation passes can require neighbor data. Region-level maps are prepared separately and consumed by lower-level generation.
+
+The useful design principle is not to copy these exact sizes or pass names. It is to distinguish:
+- persistent regional context;
+- chunk-column terrain construction;
+- later content passes that may need neighboring generated data.
+
+This also makes neighbor dependencies explicit instead of relying on incidental overgeneration alone.
+
+### 29.5 What VintageMine should take from this
+
+The strongest ideas worth considering are:
+
+1. **Landform identity as data:** define a set of reusable landform profiles rather than hard-coding every regional terrain style into one algorithm.
+2. **Multi-scale terrain controls:** let a landform specify how broad and fine noise contributions affect its shape.
+3. **Vertical density profile:** treat the cross-section of a landform as an explicit curve/profile, not only as a heightmap plus independent overlays.
+4. **Separate geographic and geological fields:** landform, climate, geology, and hydrology should have distinct identities and data contracts.
+5. **Spatial hierarchy:** allow regional context to be generated and retained separately from chunk-level voxel filling.
+6. **Explicit pass dependencies:** mark which generation stages are local and which require neighbor data.
+
+Do not copy the fixed number of octave slots, JSON schema, exact stage order, or world hierarchy sizes. Those are implementation details of Vintage Story, not universal requirements.
+
+Sources:
+- [Vintage Story: Terrain Generation](https://wiki.vintagestory.at/Terrain_Generation)
+- [Vintage Story: Modding WorldGen Concept](https://wiki.vintagestory.at/Modding:WorldGen_Concept)
+- [Vintage Story: Modding WorldGen Configuration](https://wiki.vintagestory.at/Modding:WorldGen_Configuration)
+
+## 30. Final architecture synthesis for VintageMine
+
+### 30.1 Comparative result
+
+| System | Useful contribution | Limitation for VintageMine |
+|---|---|---|
+| V7 | Compositional terrain features; relatively weak coupling to the concrete biome generator; straightforward reuse of shared mapgen infrastructure | Default visual result is not acceptable; geographic relationships between features are mostly implicit in independent fields and formulas |
+| Valleys | Explicit river/valley cross-section; terrain-aware climate effects; useful separation of 2D valley geometry and 3D terrain fill | Rivers are not watershed-derived; direct dependency on `BiomeGenOriginal`; no regional landform or geological-province model |
+| Vintage Story Landforms (documented concepts) | Data-defined landform profiles; multi-scale shape controls; vertical density profiles; distinct climate, landform, and geology fields; regional/chunk pass hierarchy | Documentation describes concepts and extension surfaces, not enough to reproduce the internal implementation; copying the full system would be premature |
+
+### 30.2 Recommended direction
+
+VintageMine should not select V7 or Valleys as its final terrain architecture. Retain the Luanti infrastructure that already solves chunk storage, coordinate-based noise, voxel manipulation, lighting, and worker management. Replace or extend the terrain model behind a clean contract when gameplay observations justify it.
+
+The most promising direction is a **regional landform model with independent terrain, climate, geology, and hydrology inputs**, followed by chunk-level terrain construction and reusable content passes.
+
+A landform should describe a recognizable terrain family and its vertical profile. Multi-scale fields should shape that family, rather than acting as an unstructured collection of unrelated overlays. Climate and geological province should remain separate regional properties. Hydrology should eventually use drainage relationships if rivers are expected to form a connected system; a noise-defined river corridor is not a substitute for a watershed model.
+
+This is a direction, not a commitment to implement all subsystems immediately. Start with a small number of landform families and a simple terrain profile. Add climate/geology coupling and watershed hydrology only when the game needs them.
+
+### 30.3 Proposed generation responsibilities
+
+The following is a conceptual responsibility split, not a finalized class hierarchy:
+
+- **Regional fields:** stable, seed- and coordinate-based landform, climate, geology, and (later) hydrology context.
+- **Landform model:** selects or evaluates a terrain family and its vertical shape profile.
+- **Terrain construction:** converts regional context and local detail into solid/air/water voxel data.
+- **Surface and ecology:** applies soil, vegetation, and other surface content using terrain and climate context.
+- **Subsurface geology:** constructs rock strata and deposits using geological context.
+- **World features:** caves, structures, ponds, and other content passes with explicit neighbor requirements.
+- **Finalization:** liquids, lighting, and other operations that depend on the completed local/neighbor region.
+
+Avoid turning these responsibilities into a large framework before a playable prototype demonstrates the need. The first implementation should be small and should preserve the ability to replace the landform/terrain algorithm.
+
+### 30.4 Non-goals for the first implementation
+
+- No full atmospheric or climate simulation.
+- No tectonic plate simulation.
+- No full geological history simulation.
+- No watershed hydrology until connected rivers are a real gameplay requirement.
+- No attempt to reproduce Vintage Story's complete generation pipeline.
+- No custom benchmark framework before representative world settings and performance targets exist.
+- No large integration test harness solely to prove the stock generator's behavior in the absence of an observed defect.
+
+### 30.5 Final decisions
+
+- **D-019 — Do not adopt V7 or Valleys wholesale:** reuse their useful algorithms and infrastructure selectively, but do not inherit their overall terrain model as VintageMine's final architecture.
+- **D-020 — Use landforms as a first-class concept:** terrain families should have explicit, data-driven shape profiles and multi-scale detail controls.
+- **D-021 — Keep geography, climate, and geology distinct:** expose them as separate regional fields with explicit interactions.
+- **D-022 — Introduce spatial hierarchy only where it carries meaning:** regional context and chunk-level voxel generation should be separate, without prematurely creating a complex simulation framework.
+- **D-023 — Build the smallest playable version first:** begin with a small set of landforms and a replaceable terrain contract; add hydrology, geology, and ecological depth incrementally when gameplay requires them.
+
+### 30.6 Completion status
+
+The source-level V7/Valleys comparison, shared pipeline review, concurrency ownership review, static performance model, extension-point review, current test-coverage review, and documented Vintage Story Landforms comparison are complete.
+
+Runtime benchmarks and empirical chunk-order tests remain intentionally deferred. They are not blockers for the architectural decision because neither would currently select between the reviewed terrain models, and no concrete seam defect has been identified.
+
+The research outcome is a direction for VintageMine's future world-generation design, not an instruction to begin a large implementation immediately.
