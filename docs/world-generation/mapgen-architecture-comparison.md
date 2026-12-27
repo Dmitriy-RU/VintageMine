@@ -603,3 +603,111 @@ A single total generation time would hide whether a difference comes from the te
 2. **Architecture synthesis**
    - Consolidate evidence into requirements and non-goals for a future VintageMine world-generation architecture.
    - Decide whether an actual performance benchmark is warranted after the intended gameplay and world scale are clearer.
+
+
+## 24. Extension points and integration cost (seventh review stage)
+
+### 24.1 Built-in mapgen registration is static
+
+Built-in mapgens are registered through a compile-time descriptor array and two factory switches:
+- name-to-enum mapping is based on the order of `g_reg_mapgens` and `MapgenType`;
+- `createMapgen()` constructs the implementation;
+- `createMapgenParams()` constructs the matching parameter class.
+
+Adding a new native C++ mapgen therefore requires coordinated edits to the enum, descriptor array, mapgen factory, parameter factory, and the build system/source list. This is straightforward but not a dynamic plugin registration architecture.
+
+### 24.2 MapgenBasic is the intended reuse layer
+
+The source explicitly describes `MapgenBasic` as a reusable base for conventional generators. It provides:
+- biome surface/filler/riverbed placement;
+- top dust placement;
+- noise-intersection caves;
+- random-walk caves;
+- caverns;
+- dungeons.
+
+A subclass supplies its own terrain-generation implementation and controls the order in which the shared operations run. Both V7 and Valleys follow this intended architecture.
+
+This is a sound separation of terrain skeleton generation from common world-content passes. The main weakness is not the existence of `MapgenBasic`, but that some shared systems still assume the current biome representation.
+
+### 24.3 Biome implementation is not dynamically extensible
+
+The abstract `BiomeGen` interface provides the operations needed by mapgens, and V7 mostly uses that interface. However:
+- the only registered biome generator type is `BIOMEGEN_ORIGINAL`;
+- `BiomeManager::createBiomeGen()` only constructs `BiomeGenOriginal`;
+- `MapgenParams::readParams()` creates the Original biome parameters directly;
+- Lua mapgen APIs expose heat/humidity buffers only when the implementation is Original.
+
+Valleys goes further and stores a concrete `BiomeGenOriginal*`, failing initialization if another implementation is supplied.
+
+This means the abstract interface exists, but the complete engine path is not yet a general biome-generator plugin system.
+
+### 24.4 Lua extensibility is content/post-processing oriented
+
+The Lua mapgen API supports registration and configuration of:
+- biomes;
+- ores;
+- decorations;
+- schematics;
+- mapgen settings and noise parameters;
+- mapgen-thread access to objects such as the VoxelManip, heightmap, biomemap, and generation notifications.
+
+This is useful for extending world content and modifying generated chunks. It does not provide a general Lua API for registering a new native terrain-generation algorithm in the built-in mapgen registry.
+
+### 24.5 Relative extension characteristics
+
+| Concern | V7 | Valleys |
+|---|---|---|
+| Uses shared `MapgenBasic` | Yes | Yes |
+| Implements own terrain model | Yes | Yes |
+| Uses abstract biome interface for core mapgen work | Yes | No, concrete Original dependency for terrain/climate coupling |
+| Can run against another `BiomeGen` implementation in principle | Closer to possible; still constrained by engine factories and Lua API | Explicitly rejected |
+| Native registration | Static engine registry | Static engine registry |
+| Lua content extension | Shared Lua mapgen API | Shared Lua mapgen API |
+
+V7 is architecturally less coupled to the concrete biome implementation. This is a real advantage in extensibility, independent of its visual result.
+
+## 25. Implications for VintageMine
+
+The comparison now supports several preliminary design requirements. These are constraints for future design, not an implementation proposal.
+
+1. **Keep terrain generation replaceable.** A terrain model should produce a terrain skeleton and surface/height data without owning unrelated ore, decoration, cave, liquid, or lighting systems.
+2. **Use explicit data contracts between terrain and climate.** Terrain-derived elevation, water proximity, slope, and exposure should be supplied as data/modifiers. A terrain generator should not cast to a concrete climate implementation and mutate its private buffers.
+3. **Make world fields pure and coordinate-based.** Terrain, climate, and geology fields should be reproducible from world seed, world coordinates, and immutable parameters.
+4. **Separate climate fields from biome classification.** Climate describes environmental conditions; biome selection maps climate plus elevation/other constraints to a biome; surface materials and ecology are later stages.
+5. **Keep shared content passes independent.** Caves, ore placement, decorations, and surface materials should be reusable with different terrain models.
+6. **Avoid a monolithic mapgen class.** Large-scale landforms, local terrain detail, hydrology, climate, geology, and surface ecology should have explicit responsibilities and stable interfaces.
+7. **Do not assume the stock biome system is the final model.** Its two-dimensional heat/humidity nearest-biome classifier is a useful baseline, not a complete climate/ecology simulation.
+
+### Current architectural assessment
+
+- **V7:** less coupled to the concrete biome generator and uses a clear shared-base architecture, but terrain features are composed as separate noise-driven overlays. Its default terrain model and visual outcome are not acceptable to the user.
+- **Valleys:** terrain semantics are more explicit and terrain/climate interactions are better integrated, but the implementation is tightly coupled to `BiomeGenOriginal`, and its hydrology is still noise-defined rather than watershed-derived.
+- **Shared Luanti foundation:** useful and worth retaining for chunk management, coordinate-based noise, voxel storage, and reusable world-generation passes.
+
+No generator is selected as the VintageMine architecture. Valleys is currently a useful visual reference and source of terrain-shaping ideas, not a complete architectural template.
+
+## 26. Decision log additions
+
+- **D-014 — Prefer interface-level biome access:** VintageMine terrain generation must not depend on a concrete biome-generator class.
+- **D-015 — Keep native terrain algorithms in the C++ core:** Lua remains appropriate for data, parameters, registration of content, and bounded post-generation experimentation; a performance-critical core terrain model belongs in C++.
+- **D-016 — Reuse the engine's generation pipeline selectively:** Retain stable infrastructure and shared post-processing where it fits, but do not inherit accidental coupling to the stock biome implementation.
+
+## 27. Research status
+
+The source comparison now covers:
+- terrain algorithms and default noise parameters;
+- climate/biome interaction;
+- coordinate-based determinism and chunk bounds;
+- emerge-worker ownership;
+- caves, caverns, dungeons, ores, and decorations;
+- static performance cost model;
+- mapgen and biome extension points.
+
+Still open:
+- controlled runtime benchmarks;
+- empirical tests for chunk-order and seam behavior of all post-processing stages;
+- deeper geological/ecological comparison with Vintage Story's Landforms model;
+- a final VintageMine generation architecture and implementation plan.
+
+The current document is a research baseline. It should be revised when new evidence appears rather than treated as a frozen specification.
